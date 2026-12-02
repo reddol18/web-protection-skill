@@ -1,0 +1,16 @@
+{
+  "name": "web-protection-skill",
+  "description": "공개 웹사이트·API의 보호 장치를 층별로 설치·점검하는 Claude Code 스킬",
+  "owner": {
+    "name": "reddol18"
+  },
+  "plugins": [
+    {
+      "name": "web-protection",
+      "source": "./plugins/web-protection",
+      "description": "요청 로그·통계, 가장자리 허용 목록, 크롤러 정책, 의심 IP 자동 차단, 비용 상한, 안내 페이지, 접근 로그, 5xx 경보, 외부 가동 확인을 스택에 맞게 하나씩 설치한다",
+      "category": "security",
+      "tags": ["security", "bot-protection", "cloudfront", "lambda", "monitoring"]
+    }
+  ]
+}

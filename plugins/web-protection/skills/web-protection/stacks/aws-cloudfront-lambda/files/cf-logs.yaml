@@ -1,0 +1,111 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Description: >-
+  pnu-web CloudFront 접근 로그(표준 로그 v2 → CloudWatch Logs), 이슈 #15.
+  CloudFront 로그 전달은 us-east-1에서만 설정할 수 있어 본 스택(ap-northeast-2)과 따로 us-east-1 스택으로 둔다.
+  deploy.mjs가 본 스택 배포 뒤 배포 ID를 넘겨 함께 배포한다.
+
+Parameters:
+  DistributionId:
+    Type: String
+    AllowedPattern: "[A-Z0-9]+"
+  RetentionDays:
+    Type: Number
+    Default: 14
+    AllowedValues: [7, 14, 30]
+  AlarmEmail:
+    Type: String
+    NoEcho: true
+    Description: 5xx 경보 메일 받을 주소(저장소에 넣지 않으려고 deploy.mjs가 BUDGET_EMAIL로 넘긴다)
+  Alert5xxThreshold:
+    Type: Number
+    Default: 5
+    MinValue: 1
+    Description: 5분 동안 5xx 응답이 이 수 이상이면 경보(이슈 #11)
+
+Resources:
+  AccessLogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      # 이름은 [\w-]만 (CloudFront 문서)
+      LogGroupName: pnu-web-cloudfront-access
+      RetentionInDays: !Ref RetentionDays
+
+  AccessLogSource:
+    Type: AWS::Logs::DeliverySource
+    Properties:
+      Name: pnu-web-cloudfront
+      ResourceArn: !Sub arn:aws:cloudfront::${AWS::AccountId}:distribution/${DistributionId}
+      LogType: ACCESS_LOGS
+
+  AccessLogDestination:
+    Type: AWS::Logs::DeliveryDestination
+    Properties:
+      Name: pnu-web-cloudfront-cwl
+      DestinationResourceArn: !GetAtt AccessLogGroup.Arn
+      OutputFormat: json
+
+  AccessLogDelivery:
+    Type: AWS::Logs::Delivery
+    DependsOn: AccessLogSource
+    Properties:
+      DeliverySourceName: pnu-web-cloudfront
+      DeliveryDestinationArn: !GetAtt AccessLogDestination.Arn
+      # 쿼리 문자열(cs-uri-query)·Referer·쿠키·X-Forwarded-For는 남기지 않는다 — 조회 주소가 들어갈 수 있다(요청 로그와 같은 원칙)
+      RecordFields:
+        - date
+        - time
+        - x-edge-location
+        - c-ip
+        - c-country
+        - cs-method
+        - cs-uri-stem
+        - sc-status
+        - sc-bytes
+        - cs(User-Agent)
+        - x-edge-result-type
+        - x-edge-response-result-type
+        - x-edge-detailed-result-type
+        - time-taken
+        - cache-behavior-path-pattern
+
+  # ── 5xx 경보(이슈 #11) ─────────────────────────────────────────────────────
+  # CloudFront 로그는 Lambda가 낸 5xx와 CloudFront 단계 5xx(원본 오류·안내 페이지 503)를 모두 담는다 → 여기서 한 번에 센다.
+  # 차단 스위치용 SNS(pnu-web-kill-switch)는 받으면 서비스를 멈추므로 쓰지 않고 메일 전용 주제를 따로 둔다.
+  Errors5xxFilter:
+    Type: AWS::Logs::MetricFilter
+    Properties:
+      LogGroupName: !Ref AccessLogGroup
+      # 필드 값이 문자열이라 "5*"로 맞춘다(test-metric-filter로 확인)
+      FilterPattern: '{ $.sc-status = "5*" }'
+      MetricTransformations:
+        - MetricNamespace: pnu-web
+          MetricName: CloudFront5xx
+          MetricValue: "1"
+
+  AlertTopic:
+    Type: AWS::SNS::Topic
+    Properties:
+      TopicName: pnu-web-5xx-alert
+      Subscription:
+        - { Protocol: email, Endpoint: !Ref AlarmEmail }
+
+  Errors5xxAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmName: pnu-web-5xx
+      AlarmDescription: !Sub 5분 동안 5xx 응답 ${Alert5xxThreshold}건 이상. 원인 질의는 CLAUDE.md 「요청 통계」(CloudFront 접근 로그, us-east-1)
+      Namespace: pnu-web
+      MetricName: CloudFront5xx
+      Statistic: Sum
+      Period: 300
+      EvaluationPeriods: 1
+      Threshold: !Ref Alert5xxThreshold
+      ComparisonOperator: GreaterThanOrEqualToThreshold
+      # 요청이 없거나 5xx가 없으면 지표 자체가 없다 → 정상으로 본다
+      TreatMissingData: notBreaching
+      AlarmActions: [!Ref AlertTopic]
+      OKActions: [!Ref AlertTopic]
+
+Outputs:
+  LogGroup:
+    Value: !Ref AccessLogGroup
