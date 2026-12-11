@@ -34,7 +34,7 @@
 ## L5 의심 IP 자동 차단 — `files/guard-updater.cjs` (원본 `apps/web/cloudfront/guard-updater.cjs`)
 - EventBridge `rate(10 minutes)` → Lambda(128MB, 예약 동시 실행 1)가 Logs Insights로 IP별 요청·오류 수(창 15분)를 세고, 기준을 넘은 IP를 문지기 코드의 `var BLOCKED = {...};` **한 줄**에 넣어 `GetFunction(DEVELOPMENT)` → `UpdateFunction(IfMatch)` → `PublishFunction`.
 - 기준값 파라미터(`GuardMaxRequests`·`GuardMaxErrors`)는 **기본값 없음** — 첫 배포 때 `--param`으로만, 이후 `cloudformation deploy`가 기존 값 유지. `GuardDryRun` 기본 `true`.
-- 상한: 목록 120개, CloudFront Function 코드 10KB(넘으면 0.8배씩 줄임). 인라인 Lambda(`ZipFile`) 4096바이트 → 주석 줄을 빼고 끼워 넣는다.
+- 상한: 목록 120개, CloudFront Function 코드 10KB(넘으면 0.8배씩 줄임). 인라인 Lambda(`ZipFile`)는 CloudFormation 문서 원문 "This zip file cannot exceed 4MB."(https://docs.aws.amazon.com/AWSCloudFormation/latest/UserGuide/aws-properties-lambda-function-code.html, 2026-12 확인). 주석 줄은 빼고 끼워 넣는다.
 - IAM: `logs:StartQuery`(로그 그룹), `logs:GetQueryResults`(`*`), `cloudfront:Describe/Get/Update/PublishFunction`(문지기 ARN).
 - 잘못 막혔을 때: `aws cloudfront get-function --name <guard> --stage DEVELOPMENT <파일>` → BLOCKED 줄에서 IP 삭제 → `describe-function`의 ETag로 `update-function --if-match` → 새 ETag로 `publish-function`. 또는 24시간 대기, 또는 문지기 재배포(목록 비움).
 - 결과 로그 `{"guard":"checked|dry-run|published",...}`. 운영 기록: 1주일 938회 실행, 오탐 0 → 실제 차단 전환.
@@ -57,7 +57,8 @@
 - 질의(값이 모두 문자열, 필드명 백틱): 결과 유형별 ``stats count(*) by `x-edge-result-type`, `sc-status` ``, 거절된 요청 ``filter `x-edge-result-type`="FunctionGeneratedResponse" and `sc-status`!="200" | stats count(*) by `cs-uri-stem`, `sc-status` ``, IP별 ``stats count(*) as n, sum(`sc-status` like /^[45]/) as err by `c-ip` ``(`>= 400` 합계는 빈 값), 5xx 원인 ``filter `sc-status` >= 500 | stats count(*) by `x-edge-detailed-result-type`, `cs-uri-stem` ``.
 
 ## L9 5xx 경보 — 같은 `cf-logs.yaml`
-- 지표 필터 `{ $.sc-status = "5*" }`(하이픈 키 그대로 됨, `aws logs test-metric-filter`로 확인) → 사용자 지정 지표 → 경보(5분 합 ≥ `Alert5xxThreshold` 기본 5, `TreatMissingData: notBreaching`, ALARM·OK 모두 알림).
+- 지표 필터 `{ $.sc-status = "5*" && $.x-edge-detailed-result-type != "InvalidRequestMethod" }`(하이픈 키 그대로 됨, `aws logs test-metric-filter`로 확인) → 사용자 지정 지표 → 경보(5분 합 ≥ `Alert5xxThreshold` 기본 5, `TreatMissingData: notBreaching`, ALARM·OK 모두 알림).
+- 메서드 거절을 빼는 이유: L3의 POST 거절(CloudFront 403, `Error`/`InvalidRequestMethod`)은 사용자 지정 오류 응답이 안내 페이지 503으로 바꾸므로 `"5*"`만 쓰면 장애로 센다(스캐너 POST 9건에 경보 두 번, https://github.com/reddol18/pnu_api_mcp/issues/16). `test-metric-filter`로 메서드 거절 503은 제외, 502 `OriginConnectError`·일반 503은 세어지는 것을 확인했다.
 - **메일 전용 SNS 주제를 따로**(차단 스위치 주제를 쓰면 서비스가 멈춘다). 메일 주소는 `NoEcho` 파라미터, 배포 스크립트가 환경변수로 넘김.
 - 가격: 경보 $0.10/월, 사용자 지정 지표 $0.30/월 — 계정 상시 무료(경보 10·지표 10) 안이면 $0.
 - 시험: 구독 확인 → `aws cloudwatch set-alarm-state --region us-east-1 --alarm-name <n> --state-value ALARM --state-reason 시험` → 경보 메일, 약 1분 뒤 OK 복구 메일.
@@ -76,3 +77,5 @@
 - Windows PowerShell 5.1: 네이티브 exe 인자의 `"`가 사라진다(Logs Insights 질의는 `-replace '"','\"'`), AWS CLI가 템플릿을 CP949로 읽는다(`AWS_CLI_FILE_ENCODING=UTF-8`), `aws.exe` 출력 cp949 오류(`PYTHONUTF8=1`), `Set-Content -Encoding utf8`이 BOM을 붙인다(템플릿·커밋 메시지는 BOM 없는 UTF-8로).
 - KMS 고객 관리형 키는 월 $1(시간 단위). 삭제 예약 중에는 과금 없음, 취소하면 소급 과금.
 - 로그 기반 `aws logs tail`은 몇 초 늦다 — 결과 줄이 안 보이면 한 번 더 본다.
+- 동작의 `AllowedMethods`가 GET·HEAD·OPTIONS면 POST는 CloudFront가 403(`x-edge-result-type=Error`, `x-edge-detailed-result-type=InvalidRequestMethod`)으로 거절하고, 그 403을 사용자 지정 오류 응답이 안내 페이지 503으로 바꾼다 → 5xx 지표 필터가 장애로 센다. L9 필터로 뺀다.
+- 인라인 Lambda(`ZipFile`) 상한을 기억으로 "4096바이트"라고 적었는데 틀렸다(문서는 4MB). 상한도 공식 문서로 확인하고 원문·URL을 적는다.
