@@ -147,9 +147,10 @@ plugins/web-protection/
 | `guard-updater.cjs` | L5 | 10분마다 Logs Insights로 IP별 요청·오류를 세어 `guard.js`의 차단 목록을 갱신·게시하는 Lambda |
 | `cf-logs.yaml` | L8·L9 | us-east-1 CloudFormation: CloudFront 표준 로그 v2 → CloudWatch Logs, 5xx 지표 필터·경보·메일 전용 SNS |
 | `maintenance.html` | L7 | 장애 안내 페이지 |
-| `guard-function.test.ts` | L3~L5 | Vitest. `guard.js`를 파일 그대로 읽어 실행해 보는 시험 |
+| `guard-function.test.ts` | L3~L5 | Vitest. `guard.js`를 파일 그대로 읽어 실행해 보는 시험(차단 갱신의 질의·예외 IP 처리 포함) |
+| `exempt-ips.mjs` | L5 | 배포 스크립트용: 차단 예외 IP(개발자 IP)를 `--exempt-ip add:/remove:`로 하나씩 더하고 뺀다. `NoEcho` 파라미터 대신 Lambda 환경변수에서 현재 목록을 읽어 합친다. 시험 `exempt-ips.test.mjs`(`node --test`) |
 
-이 파일들은 [pnu_api_mcp](https://github.com/reddol18/pnu_api_mcp) 커밋 `1a594af`의 복사본이라
+이 파일들은 [pnu_api_mcp](https://github.com/reddol18/pnu_api_mcp) 커밋 `9e240fb`의 복사본이라
 **그대로 실행하는 패키지가 아니다.** 상대 경로·문구·허용 경로가 그 프로젝트에 맞춰져 있으니 참고해서 고쳐 쓴다.
 배포 스크립트·본 템플릿(`infra/deploy.mjs`, `infra/template.yaml`)은 원본 저장소에서 본다.
 
@@ -173,6 +174,16 @@ plugins/web-protection/
 
 - 다른 스택을 검증했거나 틀린 안내를 발견하면 이슈나 PR로 알려 주면 좋다. 근거(공식 문서 URL, 실제 로그·응답)를 함께 붙여 준다. IP·User-Agent 같은 개인정보는 가려서 올린다.
 - 스킬을 고치면 `plugins/web-protection/.claude-plugin/plugin.json`의 `version`을 올려야 플러그인으로 설치한 사람에게 업데이트가 간다.
+
+## 변경 내역
+
+- **1.0.2** (2026-12-17) — L5 자동 차단이 앞단 거절도 센다(https://github.com/reddol18/pnu_api_mcp/issues/17).
+  - 앱 요청 로그와 CloudFront 접근 로그(us-east-1)의 앞단 거절(문지기가 200이 아닌 응답으로 끝낸 요청 + 허용 안 된 메서드 거절, `robots.txt` 제외)을 둘 다 센다. 앞단 기준만 따로 기록만(dry-run) 가능.
+  - 개발자 예외 IP는 두 기준 모두에서 제외, 배포 때 `--exempt-ip add:/remove:`로 하나씩(`files/exempt-ips.mjs` 추가).
+  - 운영 기록·교훈: 기준이 스캐너 건수 변동폭 안에 걸치면 놓친다, 짧은 창이라 배포 전 스캐너는 소급 차단되지 않는다(`common/pitfalls.md`, `STACK.md` L5). `SKILL.md` L5 순서·완료 조건 보강.
+  - `files/` 복사본을 원본 커밋 `9e240fb`로 갱신(`guard-updater.cjs`, `guard-function.test.ts`, `cf-logs.yaml`).
+- **1.0.1** (2026-12-12) — 5xx 경보에서 허용 안 된 메서드 거절 제외, 인라인 Lambda 상한 정정(4MB), 앱 로그만 세는 차단의 한계를 함정에 추가.
+- **1.0.0** (2026-12-02) — 첫 공개.
 
 ## 라이선스
 

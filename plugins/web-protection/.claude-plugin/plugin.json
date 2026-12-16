@@ -1,6 +1,6 @@
 {
   "name": "web-protection",
-  "version": "1.0.1",
+  "version": "1.0.2",
   "description": "공개 웹사이트·API의 보호 장치(요청 로그부터 외부 가동 확인까지 10개 층)를 스택에 맞게 하나씩 설치·점검한다",
   "author": {
     "name": "reddol18"

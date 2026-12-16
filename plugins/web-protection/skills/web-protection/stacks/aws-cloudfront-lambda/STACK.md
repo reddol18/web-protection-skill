@@ -1,6 +1,6 @@
 # AWS CloudFront + Lambda (`aws-cloudfront-lambda`)
 
-- **상태: 검증됨** — 2026-11-25 ~ 12-02, pnu_api_mcp(https://github.com/reddol18/pnu_api_mcp, 기준 커밋 `1a594af`)에서 L1~L10 전부 운영.
+- **상태: 검증됨** — 2026-11-25 ~ 12-02, pnu_api_mcp(https://github.com/reddol18/pnu_api_mcp, 기준 커밋 `9e240fb`)에서 L1~L10 전부 운영. L5 앞단 거절 집계(이슈 #17)는 2026-12 추가·운영.
 - 구성: 앞단 CloudFront(+ CloudFront Functions, viewer-request) / 실행 Lambda(nodejs24.x, 함수 URL `AWS_IAM` + OAC, Lambda Web Adapter로 Next.js standalone) / 로그 CloudWatch Logs + Logs Insights / IaC CloudFormation(본 스택 ap-northeast-2 + 접근 로그·경보 스택 us-east-1) / 알림 SNS 메일.
 - 실제 파일: `files/` (원본 저장소 경로는 각 절에). 템플릿 전체는 원본 저장소 `infra/template.yaml`.
 - 배포 스크립트 패턴: 원본 `infra/deploy.mjs` — CloudFront Function·작은 Lambda 코드를 템플릿 자리표시(`__GUARD_FUNCTION_CODE__` 등)에 끼워 넣고 크기 상한을 검사, `--param Key=Value` 허용 목록, 본 스택 배포 뒤 us-east-1 스택을 이어서 배포.
@@ -31,13 +31,22 @@
 - 실제 방문으로 확인된 UA: bingbot(`compatible; bingbot/2.0; +http://www.bing.com/bingbot.htm`), Googlebot, GPTBot, ClaudeBot. Yeti·Daumoa는 2026-12 기준 방문 없음(미확인).
 - 런타임의 ES 문법 지원을 확신할 수 없어 화살표 함수 등을 쓰지 않았다(포매터가 바꾸면 되돌린다).
 
-## L5 의심 IP 자동 차단 — `files/guard-updater.cjs` (원본 `apps/web/cloudfront/guard-updater.cjs`)
+## L5 의심 IP 자동 차단 — `files/guard-updater.cjs` (원본 `apps/web/cloudfront/guard-updater.cjs`), `files/exempt-ips.mjs`
 - EventBridge `rate(10 minutes)` → Lambda(128MB, 예약 동시 실행 1)가 Logs Insights로 IP별 요청·오류 수(창 15분)를 세고, 기준을 넘은 IP를 문지기 코드의 `var BLOCKED = {...};` **한 줄**에 넣어 `GetFunction(DEVELOPMENT)` → `UpdateFunction(IfMatch)` → `PublishFunction`.
 - 기준값 파라미터(`GuardMaxRequests`·`GuardMaxErrors`)는 **기본값 없음** — 첫 배포 때 `--param`으로만, 이후 `cloudformation deploy`가 기존 값 유지. `GuardDryRun` 기본 `true`.
 - 상한: 목록 120개, CloudFront Function 코드 10KB(넘으면 0.8배씩 줄임). 인라인 Lambda(`ZipFile`)는 CloudFormation 문서 원문 "This zip file cannot exceed 4MB."(https://docs.aws.amazon.com/AWSCloudFormation/latest/UserGuide/aws-properties-lambda-function-code.html, 2026-12 확인). 주석 줄은 빼고 끼워 넣는다.
 - IAM: `logs:StartQuery`(로그 그룹), `logs:GetQueryResults`(`*`), `cloudfront:Describe/Get/Update/PublishFunction`(문지기 ARN).
 - 잘못 막혔을 때: `aws cloudfront get-function --name <guard> --stage DEVELOPMENT <파일>` → BLOCKED 줄에서 IP 삭제 → `describe-function`의 ETag로 `update-function --if-match` → 새 ETag로 `publish-function`. 또는 24시간 대기, 또는 문지기 재배포(목록 비움).
 - 결과 로그 `{"guard":"checked|dry-run|published",...}`. 운영 기록: 1주일 938회 실행, 오탐 0 → 실제 차단 전환.
+
+### 앞단 거절도 센다 (https://github.com/reddol18/pnu_api_mcp/issues/17)
+- 앱 로그만 세면 문지기 404·메서드 거절만 반복하는 스캐너가 안 잡힌다 → 같은 Lambda가 **두 로그를 모두** 센다: (1) 앱 요청 로그(요청·오류 수), (2) CloudFront 접근 로그(L8, **us-east-1**)의 앞단 거절 = 문지기가 200이 아닌 응답으로 끝낸 요청(`x-edge-result-type=FunctionGeneratedResponse` and `sc-status!=200`) + 허용 안 된 메서드 거절(`x-edge-detailed-result-type=InvalidRequestMethod`). 문지기가 직접 주는 `robots.txt`(200)는 안 센다.
+- 파라미터(원본 `infra/template.yaml`): `GuardMaxEdgeRejects`(기준, 기본값 없음 — `--param`으로만), `GuardEdgeDryRun`(기본 `true`, 환경변수 `EDGE_DRY_RUN`) — **앞단 기준만 따로 기록만** 할 수 있다(앱 로그 기준은 `GuardDryRun`). `GuardExemptIps`(쉼표 구분, `NoEcho`, 환경변수 `EXEMPT_IPS`) — 개발자 IP는 **두 기준 모두에서** 빠진다.
+- IAM: us-east-1 접근 로그 그룹에 `logs:StartQuery` 추가. 질의마다 리전을 지정해 Logs 클라이언트를 만든다(앱 로그는 본 리전, 접근 로그는 us-east-1).
+- 예외 IP 하나씩 더하고 빼기 — `files/exempt-ips.mjs`(원본 `infra/exempt-ips.mjs`, 시험 `exempt-ips.test.mjs`): `node infra/deploy.mjs <zip> --exempt-ip add:<IP>` / `--exempt-ip remove:<IP>`(여러 번). `NoEcho` 파라미터는 스택에서 값을 읽을 수 없어서 **차단 갱신 Lambda의 환경변수 `EXEMPT_IPS`**(`aws lambda get-function-configuration --query Environment.Variables.EXEMPT_IPS`)를 읽어 합친 뒤 파라미터로 넘긴다. 콘솔·오류 메시지에는 IP를 찍지 않고 개수만. 목록 전체를 바꾸는 `--param GuardExemptIps=`와 함께 주면 멈춘다.
+- 비용: us-east-1 Logs Insights $0.005/GB(Price List API). 15분 창 질의 한 번이 약 2KB 스캔 → 10분마다 돌려도 월 수 센트 미만.
+- 운영 기록: 앞단 기준을 기록만(dry-run)으로 켜서 결과 로그의 `"edge"` 필드로 오탐이 없음을 본 뒤 실제 차단으로 바꿨다. 첫 기준에서는 스캐너가 한 번에 보내는 거절 수가 매번 달라(9건, 7건, 9건) **기준 바로 아래로 빠져나갔다**. 기준을 조금 낮춘 뒤 3일 동안 스캐너 2개가 자동 차단됐고(24시간 뒤 자동 해제 확인), 오탐 0. 차단 뒤 같은 IP가 다시 오지 않아 **403 응답 자체는 아직 관찰하지 못했다**.
+- 기준 잡는 법: **관찰한 스캐너 폭주(15분 창 거절 수)의 최솟값보다 낮게, 정상 접속의 최댓값(지난 2주)보다 높게.** 정상 최댓값은 L8 질의로 IP·15분 창별 거절 수를 세어 본다(개발자 IP는 빼고).
 
 ## L6 비용 상한 (원본 `infra/template.yaml`의 `Function`·`UsageAlarm`·`KillSwitch*`·`Budget`)
 - Lambda `ReservedConcurrentExecutions`(예: 100) — 넘는 요청은 즉시 429, 최악의 시간당 비용이 묶인다. 다음 배포가 이 값으로 되돌린다(= 되살리기).
